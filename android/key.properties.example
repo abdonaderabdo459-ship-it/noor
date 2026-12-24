@@ -1,0 +1,6 @@
+# انسخ هذا الملف باسم key.properties وضع فيه بيانات التوقيع الحقيقية.
+# الملف الحقيقي يأتيك من المطوّر وقت النشر، ومفتاح التوقيع لا يُرسل في أي محادثة.
+storePassword=كلمة_المرور
+keyPassword=كلمة_المرور
+keyAlias=noor-upload
+storeFile=../keystore/upload-keystore.jks
