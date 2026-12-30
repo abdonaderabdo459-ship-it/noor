@@ -13,8 +13,8 @@ import 'package:timezone/timezone.dart' as tz;
 /// - الصوت يخصّ «قناة» الإشعار، ولا يمكن تغييره بعد إنشائها، لذا لكل مؤذن قناة.
 /// - لون الإشعار يُلوّن الأيقونة الصغيرة واسم التطبيق فقط، لا الخلفية.
 /// - الأيقونة الصغيرة يجب أن تكون بيضاء على شفاف.
-/// - الصلاة على النبي تُجدول كمنبّهات تتكرر يوميًا، فلا تحتاج فتح التطبيق.
-/// - مواقيت الصلاة تتغير كل يوم، فنجدولها لأيام قادمة ثم نجددها عند الفتح.
+/// - أندرويد لا يعرف «كل نصف ساعة»؛ نجدول مجموعة إشعارات قادمة ثم نعيد الجدولة
+///   عند فتح التطبيق.
 class NotificationService {
   NotificationService({FlutterLocalNotificationsPlugin? plugin})
       : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
@@ -22,14 +22,6 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin;
 
   bool _ready = false;
-
-  /// أقصى عدد أيام للأذان. بعض الأجهزة لا تقبل أكثر من ٥٠٠ منبّه للتطبيق.
-  static const int prayerDays = 30;
-
-  static const int _renewId = 900;
-  static const int _prayerBaseId = 1000;
-  static const int _salawatBaseId = 5000;
-  static const int _salawatEndId = 10000;
 
   /// يُنادى عند الضغط على إشعار (يحمل اسم الصلاة أو salawat).
   ValueChanged<String>? onPayload;
@@ -63,15 +55,16 @@ class NotificationService {
     if (!_ready) {
       return false;
     }
-    final AndroidFlutterLocalNotificationsPlugin? android = _plugin
-        .resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin
-    >();
+    final AndroidFlutterLocalNotificationsPlugin? android =
+    _plugin.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
     if (android == null) {
       return false;
     }
     try {
-      return await android.requestNotificationsPermission() ?? false;
+      final bool granted =
+          await android.requestNotificationsPermission() ?? false;
+      return granted;
     } on Object catch (error) {
       debugPrint('permission request failed: $error');
       return false;
@@ -83,10 +76,9 @@ class NotificationService {
     if (!_ready) {
       return false;
     }
-    final AndroidFlutterLocalNotificationsPlugin? android = _plugin
-        .resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin
-    >();
+    final AndroidFlutterLocalNotificationsPlugin? android =
+    _plugin.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
     return await android?.canScheduleExactNotifications() ?? false;
   }
 
@@ -96,8 +88,7 @@ class NotificationService {
     }
     await _plugin
         .resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin
-    >()
+        AndroidFlutterLocalNotificationsPlugin>()
         ?.requestExactAlarmsPermission();
   }
 
@@ -107,10 +98,9 @@ class NotificationService {
     required String sound,
     required int accentColor,
   }) async {
-    final AndroidFlutterLocalNotificationsPlugin? android = _plugin
-        .resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin
-    >();
+    final AndroidFlutterLocalNotificationsPlugin? android =
+    _plugin.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
     if (android == null) {
       return;
     }
@@ -134,22 +124,23 @@ class NotificationService {
     required String sound,
     required int accentColor,
     required String bigText,
-  }) => AndroidNotificationDetails(
-    channelId,
-    channelName,
-    channelDescription: 'صوت الأذان والصلاة على النبي',
-    importance: Importance.max,
-    priority: Priority.max,
-    color: Color(accentColor),
-    icon: '@drawable/ic_notification',
-    playSound: true,
-    sound: RawResourceAndroidNotificationSound(sound),
-    audioAttributesUsage: AudioAttributesUsage.alarm,
-    category: AndroidNotificationCategory.alarm,
-    styleInformation: BigTextStyleInformation(bigText, contentTitle: null),
-    visibility: NotificationVisibility.public,
-    ticker: channelName,
-  );
+  }) =>
+      AndroidNotificationDetails(
+        channelId,
+        channelName,
+        channelDescription: 'صوت الأذان والصلاة على النبي',
+        importance: Importance.max,
+        priority: Priority.max,
+        color: Color(accentColor),
+        icon: '@drawable/ic_notification',
+        playSound: true,
+        sound: RawResourceAndroidNotificationSound(sound),
+        audioAttributesUsage: AudioAttributesUsage.alarm,
+        category: AndroidNotificationCategory.alarm,
+        styleInformation: BigTextStyleInformation(bigText, contentTitle: null),
+        visibility: NotificationVisibility.public,
+        ticker: channelName,
+      );
 
   /// يجدول إشعارًا لكل صلاة في المواقيت المعطاة، بصوت المؤذن المختار.
   Future<void> schedulePrayerTimes({
@@ -159,31 +150,9 @@ class NotificationService {
     required int accentColor,
     bool exact = true,
   }) async {
-    if (!_ready) {
+    if (!_ready || !enabled) {
       return;
     }
-    if (!enabled) {
-      await _cancelRange(_renewId, _salawatBaseId);
-      return;
-    }
-
-    final tz.TZDateTime now = tz.TZDateTime.now(tz.local);
-    final List<(PrayerSchedule, PrayerEntry)> upcoming =
-    <(PrayerSchedule, PrayerEntry)>[
-      for (final PrayerSchedule schedule in schedules)
-        for (final PrayerEntry entry in schedule.entries)
-          if (entry.prayer != Prayer.sunrise && entry.time.isAfter(now))
-            (schedule, entry),
-    ]..sort((a, b) => a.$2.time.compareTo(b.$2.time));
-
-    // لو مفيش مواقيت جديدة (مثلًا بلا إنترنت) نسيب المجدول زي ما هو.
-    if (upcoming.isEmpty) {
-      return;
-    }
-    if (upcoming.length > prayerDays * 5) {
-      upcoming.length = prayerDays * 5;
-    }
-
     final String channelId = 'adhan_${muezzin.id}';
     await _ensureChannel(
       id: channelId,
@@ -191,80 +160,48 @@ class NotificationService {
       sound: muezzin.id,
       accentColor: accentColor,
     );
-    final AndroidScheduleMode mode = await _scheduleMode(exact);
-    await _cancelRange(_renewId, _salawatBaseId);
 
-    int id = _prayerBaseId;
-    for (final (PrayerSchedule schedule, PrayerEntry entry) in upcoming) {
-      await _plugin.zonedSchedule(
-        id++,
-        'حان وقت ${entry.prayer.arabicLabel}',
-        'الله أكبر · ${schedule.hijriLabel}',
-        tz.TZDateTime.from(entry.time, tz.local),
-        NotificationDetails(
-          android: _details(
-            channelId: channelId,
-            channelName: 'الأذان · ${muezzin.label}',
-            sound: muezzin.id,
-            accentColor: accentColor,
-            bigText:
-            'حان وقت ${entry.prayer.arabicLabel} في '
-                '${_clockText(entry.time)}. تقبّل الله.',
+    int id = 1000;
+    for (final PrayerSchedule schedule in schedules) {
+      for (final PrayerEntry entry in schedule.entries) {
+        if (entry.prayer == Prayer.sunrise) {
+          continue;
+        }
+        final tz.TZDateTime when = tz.TZDateTime.from(entry.time, tz.local);
+        if (when.isBefore(tz.TZDateTime.now(tz.local))) {
+          continue;
+        }
+        await _plugin.zonedSchedule(
+          id++,
+          'حان وقت ${entry.prayer.arabicLabel}',
+          'الله أكبر · ${schedule.hijriLabel}',
+          when,
+          NotificationDetails(
+            android: _details(
+              channelId: channelId,
+              channelName: 'الأذان · ${muezzin.label}',
+              sound: muezzin.id,
+              accentColor: accentColor,
+              bigText: 'حان وقت ${entry.prayer.arabicLabel} في '
+                  '${_clockText(entry.time)}. تقبّل الله.',
+            ),
           ),
-        ),
-        androidScheduleMode: mode,
-        payload: 'prayer:${entry.prayer.name}',
-      );
+          androidScheduleMode: exact
+              ? AndroidScheduleMode.exactAllowWhileIdle
+              : AndroidScheduleMode.inexactAllowWhileIdle,
+          payload: 'prayer:${entry.prayer.name}',
+        );
+      }
     }
-
-    await _scheduleRenewReminder(upcoming, accentColor, mode);
   }
 
-  /// قبل ما المواقيت المجدولة تخلص بيوم، نفكّر المستخدم يفتح التطبيق.
-  Future<void> _scheduleRenewReminder(
-      List<(PrayerSchedule, PrayerEntry)> upcoming,
-      int accentColor,
-      AndroidScheduleMode mode,
-      ) async {
-    if (upcoming.length <= 5) {
-      return;
-    }
-    await _ensureChannel(
-      id: 'salawat',
-      name: 'الصلاة على النبي',
-      sound: 'salawat_chime',
-      accentColor: accentColor,
-    );
-    final DateTime time = upcoming[upcoming.length - 6].$2.time;
-    await _plugin.zonedSchedule(
-      _renewId,
-      'جدّد مواعيد الأذان',
-      'افتح التطبيق علشان إشعارات الأذان ما تقفش',
-      tz.TZDateTime.from(time.add(const Duration(minutes: 10)), tz.local),
-      NotificationDetails(
-        android: _details(
-          channelId: 'salawat',
-          channelName: 'الصلاة على النبي',
-          sound: 'salawat_chime',
-          accentColor: accentColor,
-          bigText: 'افتح التطبيق علشان إشعارات الأذان ما تقفش',
-        ),
-      ),
-      androidScheduleMode: mode,
-    );
-  }
-
-  /// الصلاة على النبي كل مدة محددة، بمنبّهات تتكرر كل يوم من غير فتح التطبيق.
+  /// الصلاة على النبي كل مدة محددة. نجدول يومًا كاملًا ثم نعيد الجدولة عند الفتح.
   Future<void> scheduleSalawat({
     required bool enabled,
     required int intervalMinutes,
     required int accentColor,
   }) async {
-    if (!_ready) {
-      return;
-    }
-    await _cancelRange(_salawatBaseId, _salawatEndId);
-    if (!enabled || intervalMinutes <= 0) {
+    if (!_ready || !enabled || intervalMinutes <= 0) {
       return;
     }
     await _ensureChannel(
@@ -273,24 +210,13 @@ class NotificationService {
       sound: 'salawat_chime',
       accentColor: accentColor,
     );
-    final AndroidScheduleMode mode = await _scheduleMode(true);
 
     final tz.TZDateTime now = tz.TZDateTime.now(tz.local);
-    final tz.TZDateTime midnight = tz.TZDateTime(
-      tz.local,
-      now.year,
-      now.month,
-      now.day,
-    );
-
-    int id = _salawatBaseId;
-    for (int minute = 0; minute < 24 * 60; minute += intervalMinutes) {
-      tz.TZDateTime when = midnight.add(Duration(minutes: minute));
-      if (!when.isAfter(now)) {
-        when = when.add(const Duration(days: 1));
-      }
+    final int count = (24 * 60 / intervalMinutes).floor();
+    for (int i = 1; i <= count; i++) {
+      final tz.TZDateTime when = now.add(Duration(minutes: intervalMinutes * i));
       await _plugin.zonedSchedule(
-        id++,
+        5000 + i,
         'صلّي على النبي ﷺ',
         'اللهم صلِّ وسلِّم على نبينا محمد',
         when,
@@ -303,26 +229,9 @@ class NotificationService {
             bigText: 'اللهم صلِّ وسلِّم على نبينا محمد ﷺ',
           ),
         ),
-        androidScheduleMode: mode,
-        matchDateTimeComponents: DateTimeComponents.time,
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
         payload: 'salawat',
       );
-    }
-  }
-
-
-  Future<AndroidScheduleMode> _scheduleMode(bool exact) async =>
-      exact && await canScheduleExactAlarms()
-          ? AndroidScheduleMode.exactAllowWhileIdle
-          : AndroidScheduleMode.inexactAllowWhileIdle;
-
-  Future<void> _cancelRange(int from, int to) async {
-    final List<PendingNotificationRequest> pending = await _plugin
-        .pendingNotificationRequests();
-    for (final PendingNotificationRequest request in pending) {
-      if (request.id >= from && request.id < to) {
-        await _plugin.cancel(request.id);
-      }
     }
   }
 
